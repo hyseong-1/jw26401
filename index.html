@@ -182,4 +182,313 @@
 
   function showAdminLogin() {
     hideAllSections();
-    document
+    document.getElementById('admin-login-section').classList.remove('hidden');
+    document.getElementById('admin-pw-input').value = '';
+    document.getElementById('admin-error-msg').innerText = '';
+  }
+
+  function backToMain() {
+    hideAllSections();
+    document.getElementById('login-section').classList.remove('hidden');
+  }
+
+  // 관리자 비밀번호 확인
+  function verifyAdmin() {
+    const pw = document.getElementById('admin-pw-input').value;
+    if (pw === ADMIN_PASSWORD) {
+      hideAllSections();
+      document.getElementById('admin-dashboard-section').classList.remove('hidden');
+      loadAdminData();
+    } else {
+      document.getElementById('admin-error-msg').innerText = '비밀번호가 일치하지 않습니다.';
+    }
+  }
+
+  // 관리자 대시보드 데이터 불러오기
+  async function loadAdminData() {
+    const { data: users, error: uErr } = await db.from('allowed_users').select('*').order('created_at', { ascending: true });
+    const { data: logs, error: lErr } = await db.from('watch_logs').select('*');
+
+    if (uErr || lErr) {
+      alert('데이터를 불러오는 중 오류가 발생했습니다.');
+      return;
+    }
+
+    const logMap = {};
+    (logs || []).forEach(log => {
+      logMap[log.user_id] = log;
+    });
+
+    let completedCount = 0;
+    mergedReportData = (users || []).map(u => {
+      const log = logMap[u.id];
+      let status = '미접속';
+      let percent = 0;
+      let pauses = 0;
+      let lastActive = '-';
+      let completedAt = '-';
+
+      if (log) {
+        pauses = log.pause_count || 0;
+        lastActive = log.last_active_at ? new Date(log.last_active_at).toLocaleString('ko-KR') : '-';
+        if (log.total_duration > 0) {
+          percent = Math.min(100, Math.floor((log.max_watched_seconds / log.total_duration) * 100));
+        }
+        if (log.is_completed) {
+          status = '수료 완료';
+          percent = 100;
+          completedCount++;
+          completedAt = log.completed_at ? new Date(log.completed_at).toLocaleString('ko-KR') : '-';
+        } else {
+          status = '시청 중';
+        }
+      }
+
+      return {
+        name: u.name,
+        email: u.email || '-',
+        phone: u.phone || '-',
+        status,
+        percent,
+        pauses,
+        lastActive,
+        completedAt
+      };
+    });
+
+    // 상단 통계 업데이트
+    const total = mergedReportData.length;
+    document.getElementById('stat-total').innerText = `${total}명`;
+    document.getElementById('stat-completed').innerText = `${completedCount}명`;
+    document.getElementById('stat-pending').innerText = `${total - completedCount}명`;
+
+    // 테이블 렌더링
+    const tbody = document.getElementById('admin-table-body');
+    if (total === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;">등록된 참여자가 없습니다.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = mergedReportData.map(row => {
+      let badgeClass = 'badge-none';
+      if (row.status === '수료 완료') badgeClass = 'badge-done';
+      else if (row.status === '시청 중') badgeClass = 'badge-ing';
+
+      return `
+        <tr>
+          <td><strong>${row.name}</strong></td>
+          <td>${row.email}</td>
+          <td>${row.phone}</td>
+          <td><span class="badge ${badgeClass}">${row.status}</span></td>
+          <td>${row.percent}%</td>
+          <td>${row.pauses}회</td>
+          <td>${row.lastActive}</td>
+          <td>${row.completedAt}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  // 관리자 화면에서 새 연구자 추가
+  async function addNewUser() {
+    const name = document.getElementById('new-name').value.trim();
+    const email = document.getElementById('new-email').value.trim();
+    const phone = document.getElementById('new-phone').value.trim().replace(/-/g, '');
+
+    if (!name) {
+      alert('성명을 입력해 주세요.');
+      return;
+    }
+    if (!email && !phone) {
+      alert('이메일 또는 전화번호 중 최소 하나는 입력해야 합니다.');
+      return;
+    }
+
+    const { error } = await db.from('allowed_users').insert({
+      name,
+      email: email || null,
+      phone: phone || null
+    });
+
+    if (error) {
+      alert('등록 중 오류가 발생했습니다: ' + error.message);
+      return;
+    }
+
+    document.getElementById('new-name').value = '';
+    document.getElementById('new-email').value = '';
+    document.getElementById('new-phone').value = '';
+    loadAdminData();
+  }
+
+  // CSV(엑셀) 다운로드 기능
+  function downloadCSV() {
+    if (mergedReportData.length === 0) {
+      alert('다운로드할 데이터가 없습니다.');
+      return;
+    }
+
+    const headers = ['성명', '이메일', '전화번호', '수료상태', '진행률(%)', '창이탈횟수', '최종접속일시', '수료완료일시'];
+    const rows = mergedReportData.map(r => [
+      `"${r.name}"`,
+      `"${r.email}"`,
+      `"${r.phone}"`,
+      `"${r.status}"`,
+      r.percent,
+      r.pauses,
+      `"${r.lastActive}"`,
+      `"${r.completedAt}"`
+    ].join(','));
+
+    // 한글 깨짐 방지용 UTF-8 BOM 추가
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `개시모임_수료현황_${new Date().toISOString().slice(0,10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  // ================= [연구자 시청 로직] =================
+  async function verifyUser() {
+    const rawInput = document.getElementById('identifier-input').value.trim();
+    const errorMsg = document.getElementById('error-msg');
+    errorMsg.innerText = '';
+
+    if (!rawInput) {
+      errorMsg.innerText = '이메일 또는 전화번호를 입력해 주세요.';
+      return;
+    }
+
+    const cleanPhone = rawInput.replace(/-/g, '');
+    const { data, error } = await db
+      .from('allowed_users')
+      .select('*')
+      .or(`email.eq.${rawInput},phone.eq.${cleanPhone}`)
+      .maybeSingle();
+
+    if (error || !data) {
+      errorMsg.innerText = '등록되지 않은 사용자입니다. 연구 담당자에게 문의해 주세요.';
+      return;
+    }
+
+    currentUser = data;
+
+    const { data: existingLog } = await db
+      .from('watch_logs')
+      .select('*')
+      .eq('user_id', currentUser.id)
+      .maybeSingle();
+
+    if (existingLog) {
+      currentLogId = existingLog.id;
+      maxWatchedTime = existingLog.max_watched_seconds || 0;
+      pauseCount = existingLog.pause_count || 0;
+      isCompleted = existingLog.is_completed || false;
+    } else {
+      const { data: newLog } = await db
+        .from('watch_logs')
+        .insert({
+          user_id: currentUser.id,
+          user_name: currentUser.name,
+          identifier: rawInput
+        })
+        .select()
+        .single();
+      currentLogId = newLog.id;
+    }
+
+    hideAllSections();
+    document.getElementById('player-section').classList.remove('hidden');
+    document.getElementById('welcome-title').innerText = `${currentUser.name}님, 연구 개시모임 교육`;
+    document.getElementById('pause-text').innerText = `창 이탈 횟수: ${pauseCount}회`;
+
+    if (isCompleted) {
+      document.getElementById('completed-box').classList.remove('hidden');
+    }
+
+    document.getElementById('video-source').src = VIDEO_URL;
+    video.load();
+    video.currentTime = maxWatchedTime;
+  }
+
+  video.addEventListener('seeking', () => {
+    if (!isCompleted && video.currentTime > maxWatchedTime + 1.5) {
+      alert('시청하지 않은 구간으로 건너뛸 수 없습니다.');
+      video.currentTime = maxWatchedTime;
+    }
+  });
+
+  video.addEventListener('ratechange', () => {
+    if (video.playbackRate !== 1.0) {
+      video.playbackRate = 1.0;
+    }
+  });
+
+  function handleWindowLeave() {
+    if (!video.paused && !isCompleted) {
+      video.pause();
+      pauseCount += 1;
+      document.getElementById('pause-text').innerText = `창 이탈 횟수: ${pauseCount}회`;
+      saveProgress(false);
+      alert('화면이 비활성화되어 영상이 일시정지되었습니다. 창을 유지한 상태에서 시청해 주세요.');
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) handleWindowLeave();
+  });
+
+  window.addEventListener('blur', () => {
+    handleWindowLeave();
+  });
+
+  let lastSavedTime = 0;
+  video.addEventListener('timeupdate', () => {
+    if (!video.seeking && video.currentTime > maxWatchedTime) {
+      maxWatchedTime = video.currentTime;
+    }
+
+    if (video.duration > 0) {
+      const percent = Math.min(100, Math.floor((maxWatchedTime / video.duration) * 100));
+      document.getElementById('progress-text').innerText = `시청 진행률: ${percent}%`;
+
+      if (maxWatchedTime - lastSavedTime >= 10) {
+        lastSavedTime = maxWatchedTime;
+        saveProgress(false);
+      }
+    }
+  });
+
+  video.addEventListener('ended', async () => {
+    if (maxWatchedTime >= video.duration - 2) {
+      isCompleted = true;
+      document.getElementById('progress-text').innerText = `시청 진행률: 100%`;
+      document.getElementById('completed-box').classList.remove('hidden');
+      await saveProgress(true);
+    }
+  });
+
+  async function saveProgress(completedNow) {
+    if (!currentLogId) return;
+    const updatePayload = {
+      max_watched_seconds: maxWatchedTime,
+      total_duration: video.duration || 0,
+      pause_count: pauseCount,
+      last_active_at: new Date().toISOString()
+    };
+
+    if (completedNow) {
+      updatePayload.is_completed = true;
+      updatePayload.completed_at = new Date().toISOString();
+    }
+
+    await db.from('watch_logs').update(updatePayload).eq('id', currentLogId);
+  }
+</script>
+
+</body>
+</html>
